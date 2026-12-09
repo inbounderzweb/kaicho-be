@@ -128,6 +128,21 @@ export const couponValidateLimiter = rateLimit({
   },
 });
 
+// Public cart-offer evaluation (POST /api/offers/evaluate). The cart page calls
+// it on load and on every cart edit, for guests too, so it is per-IP and
+// sized like event ingestion rather than like an attack surface.
+export const offerEvaluateLimiter = rateLimit({
+  windowMs,
+  max: env.rateLimitInteractionMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.userId ?? ipKeyGenerator(req.ip ?? "unknown"),
+  message: {
+    success: false,
+    message: "Too many requests. Please try again later.",
+  },
+});
+
 // Same per-user keying. Deliberately NOT applied to the Razorpay webhook
 // route — that one is called by Razorpay's servers and its correctness comes
 // from signature verification, not throttling.
@@ -264,5 +279,32 @@ export const resetPasswordLimiter = rateLimit({
   message: {
     success: false,
     message: "Too many attempts. Please try again later.",
+  },
+});
+
+// Public storefront popup analytics beacons (POST /api/popups/:id/events).
+// Per-IP; a visitor produces a handful of events per page view, so the cap
+// only bites on a script inflating counters.
+export const popupEventLimiter = rateLimit({
+  windowMs,
+  max: env.rateLimitPopupEventMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many requests from this device. Please try again later.",
+  },
+});
+
+// Public UTM campaign-visit capture (POST /api/campaign/visits). Per-IP; one
+// landing is one request, so the cap only bites on a script inflating counts.
+export const campaignVisitLimiter = rateLimit({
+  windowMs,
+  max: env.rateLimitCampaignVisitMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many requests from this device. Please try again later.",
   },
 });

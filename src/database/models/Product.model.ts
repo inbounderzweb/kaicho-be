@@ -12,6 +12,11 @@ import { ProductPackConfig, ProductPackConfigSchema, InventoryTracking, Inventor
 export const PRODUCT_STATUSES = ["DRAFT", "ACTIVE", "INACTIVE", "OUT_OF_STOCK", "ARCHIVED"] as const;
 export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
 
+// Per-product override of the store-wide "Show MRP and discount labels" setting.
+// DEFAULT follows the store setting; SHOW / HIDE force it for this product.
+export const MRP_DISPLAY_MODES = ["DEFAULT", "SHOW", "HIDE"] as const;
+export type MrpDisplayMode = (typeof MRP_DISPLAY_MODES)[number];
+
 export interface ProductPricing {
   mrp: number;
   sellingPrice: number;
@@ -32,6 +37,9 @@ export interface ProductSeo {
   ogTitle?: string;
   ogDescription?: string;
   ogImageMediaId?: Types.ObjectId;
+  // Absent = index/follow (every product created before SEO Management).
+  robotsIndex?: boolean;
+  robotsFollow?: boolean;
 }
 
 export const RELATED_COMBO_MODES = ["AUTO", "MANUAL", "NONE"] as const;
@@ -46,7 +54,20 @@ export type RelatedComboMode = (typeof RELATED_COMBO_MODES)[number];
 // component; "NONE" suppresses the suggestion outright.
 export interface RelatedCombo {
   mode: RelatedComboMode;
+  /** Legacy single pin; kept in sync with the first entry of comboProductIds. */
   comboProductId?: Types.ObjectId;
+  /** MANUAL: the bundles to offer (ordered). */
+  comboProductIds?: Types.ObjectId[];
+}
+
+/** Max bundles that can be pinned (matches the cart popup's recommendation cap). */
+export const MAX_PINNED_COMBOS = 4;
+
+/** Every pinned bundle id, in admin order, including pins saved before multi-pin existed. */
+export function getPinnedComboIds(relatedCombo?: RelatedCombo | null): string[] {
+  if (!relatedCombo) return [];
+  const ids = [...(relatedCombo.comboProductIds ?? []), ...(relatedCombo.comboProductId ? [relatedCombo.comboProductId] : [])].map(String);
+  return [...new Set(ids)];
 }
 
 export interface ProductDocument extends Document {
@@ -83,6 +104,8 @@ export interface ProductDocument extends Document {
 
   status: ProductStatus;
   isFeatured: boolean;
+  /** Absent on older documents — treated as "DEFAULT". */
+  mrpDisplay?: MrpDisplayMode;
   sortOrder: number;
 
   createdBy?: Types.ObjectId;
@@ -112,20 +135,23 @@ const ProductInventorySchema = new Schema<ProductInventory>(
 
 const ProductSeoSchema = new Schema<ProductSeo>(
   {
-    title: { type: String, required: true, trim: true, maxlength: 70 },
-    description: { type: String, required: true, trim: true, maxlength: 200 },
+    // SEO is optional — blank title/description and no keywords are valid.
+    title: { type: String, trim: true, maxlength: 70, default: "" },
+    description: { type: String, trim: true, maxlength: 200, default: "" },
     keywords: {
       type: [String],
-      required: true,
+      default: [],
       validate: {
-        validator: (value: string[]) => Array.isArray(value) && value.length > 0 && value.length <= 20,
-        message: "Provide between 1 and 20 SEO keywords",
+        validator: (value: string[]) => Array.isArray(value) && value.length <= 20,
+        message: "Provide at most 20 SEO keywords",
       },
     },
     canonicalUrl: { type: String, trim: true, maxlength: 500 },
     ogTitle: { type: String, trim: true, maxlength: 70 },
     ogDescription: { type: String, trim: true, maxlength: 200 },
     ogImageMediaId: { type: Schema.Types.ObjectId, ref: "Media" },
+    robotsIndex: { type: Boolean },
+    robotsFollow: { type: Boolean },
   },
   { _id: false }
 );
@@ -134,6 +160,7 @@ const RelatedComboSchema = new Schema<RelatedCombo>(
   {
     mode: { type: String, enum: RELATED_COMBO_MODES, default: "AUTO" },
     comboProductId: { type: Schema.Types.ObjectId, ref: "Product" },
+    comboProductIds: { type: [{ type: Schema.Types.ObjectId, ref: "Product" }], default: undefined },
   },
   { _id: false }
 );
@@ -169,6 +196,7 @@ const ProductSchema = new Schema<ProductDocument>(
 
     status: { type: String, enum: PRODUCT_STATUSES, default: "DRAFT" },
     isFeatured: { type: Boolean, default: false },
+    mrpDisplay: { type: String, enum: MRP_DISPLAY_MODES, default: "DEFAULT" },
     sortOrder: { type: Number, default: 0, min: 0 },
 
     createdBy: { type: Schema.Types.ObjectId, ref: "User" },

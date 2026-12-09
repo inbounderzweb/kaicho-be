@@ -7,6 +7,7 @@ import {
   OrderItem,
   OrderPricing,
   OrderCoupon,
+  OrderOffer,
   OrderShippingAddress,
   OrderStatus,
   OrderPaymentMethod,
@@ -16,7 +17,9 @@ import {
   Product,
 } from "../../database/models";
 import { releaseCouponForOrder } from "../coupon/coupon.service";
-import { notifyOrderStatusChange } from "./orderStatusNotification";
+import { releaseOfferForOrder } from "../offer/offer.service";
+import { notifyOrderStatusIfRequested, resendOrderStatusEmail } from "./orderStatusNotification";
+import { paymentCutoff } from "./orderPaymentWindow";
 import type { Ga4PurchaseParams } from "../../common/analytics/ga4";
 
 function isValidObjectId(id: string): boolean {
@@ -54,6 +57,7 @@ export interface NewOrderPayload {
   pricing: OrderPricing;
   shippingAddress: OrderShippingAddress;
   coupon?: OrderCoupon;
+  offer?: OrderOffer;
   status: OrderStatus;
   paymentMethod: OrderPaymentMethod;
   paymentStatus: OrderPaymentStatus;
@@ -82,6 +86,16 @@ export async function createOrderWithUniqueNumber(payload: NewOrderPayload): Pro
 }
 
 // ---- DTOs ----
+
+function canRetryPayment(doc: OrderDocument, now: Date = new Date()): boolean {
+  return (
+    doc.paymentMethod === "RAZORPAY" &&
+    doc.status === "PENDING_PAYMENT" &&
+    doc.paymentStatus === "PENDING" &&
+    Boolean(doc.payment?.razorpayOrderId) &&
+    paymentCutoff(doc.createdAt).getTime() > now.getTime()
+  );
+}
 
 export function toOrderDto(doc: OrderDocument) {
   return {
@@ -114,6 +128,10 @@ export function toOrderDto(doc: OrderDocument) {
       // time (see checkout.service.ts). Independent of packBreakdown: a
       // plain UNIT purchase of a tracking-enabled combo has this with no
       // pack breakdown at all.
+      // BOGO split of this line: freeQuantity of `quantity` were free, worth
+      // offerDiscount rupees. Absent (0) on orders without an offer.
+      freeQuantity: item.freeQuantity ?? 0,
+      offerDiscount: item.offerDiscount ?? 0,
       inventoryComponents: item.inventoryComponents?.map((c) => ({
         productId: c.productId.toString(),
         productName: c.productName,
@@ -125,6 +143,8 @@ export function toOrderDto(doc: OrderDocument) {
       subtotal: doc.pricing.subtotal,
       // Absent on orders placed before coupons existed — default to 0.
       discountTotal: doc.pricing.discountTotal ?? 0,
+      // Absent on orders placed before offers existed — default to 0.
+      offerDiscountTotal: doc.pricing.offerDiscountTotal ?? 0,
       shippingFee: doc.pricing.shippingFee,
       taxTotal: doc.pricing.taxTotal,
       grandTotal: doc.pricing.grandTotal,
@@ -153,7 +173,12 @@ export function toOrderDto(doc: OrderDocument) {
       razorpayOrderId: doc.payment?.razorpayOrderId ?? null,
       paidAt: doc.payment?.paidAt ? doc.payment.paidAt.toISOString() : null,
       refundedAmount: doc.payment?.refundedAmount ?? 0,
+      lastFailureReason: doc.payment?.lastFailureReason ?? null,
     },
+    // Present only while the customer can still pay this order: unpaid online
+    // order inside its reservation window. The UI shows "Pay now" + a
+    // countdown from this; the server re-checks everything on POST /pay.
+    payBy: canRetryPayment(doc) ? paymentCutoff(doc.createdAt).toISOString() : null,
     statusHistory: doc.statusHistory.map((entry) => ({
       status: entry.status,
       at: entry.at.toISOString(),
@@ -189,6 +214,58 @@ export function toOrderDto(doc: OrderDocument) {
           discountType: doc.coupon.discountType,
           discountAmount: doc.coupon.discountAmount,
           freeDelivery: doc.coupon.freeDelivery,
+        }
+      : null,
+    // Frozen offer snapshot (BOGO / percentage / fixed) — null for orders without an offer. Everything
+    // needed to reproduce the applied offer: paid/free pairing, original
+    // prices, discount and the terms in force at order time.
+    offer: doc.offer
+      ? {
+          offerId: doc.offer.offerId.toString(),
+          name: doc.offer.name,
+          type: doc.offer.type,
+          buyQuantity: doc.offer.buyQuantity,
+          maxFreeUnitsPerOrder: doc.offer.maxFreeUnitsPerOrder,
+          minPaidUnitPrice: doc.offer.minPaidUnitPrice,
+          allowCouponStacking: doc.offer.allowCouponStacking,
+          freeUnits: doc.offer.freeUnits,
+          discountAmount: doc.offer.discountAmount,
+          discountPercent: doc.offer.discountPercent ?? null,
+          discountAmountPerUnit: doc.offer.discountAmountPerUnit ?? null,
+          discountedItems: (doc.offer.discountedItems ?? []).map((d) => ({
+            productId: d.productId.toString(),
+            sku: d.sku,
+            name: d.name,
+            quantity: d.quantity,
+            unitPrice: d.unitPrice,
+            discount: d.discount,
+          })),
+          freeItems: doc.offer.freeItems.map((f) => ({
+            productId: f.productId.toString(),
+            sku: f.sku,
+            name: f.name,
+            quantity: f.quantity,
+            unitPrice: f.unitPrice,
+            discount: f.discount,
+          })),
+          pairs: doc.offer.pairs.map((p) => ({
+            freeProductId: p.freeProductId.toString(),
+            freeUnitPrice: p.freeUnitPrice,
+            paid: p.paid.map((u) => ({
+              productId: u.productId.toString(),
+              unitPrice: u.unitPrice,
+              quantity: u.quantity,
+            })),
+            count: p.count,
+          })),
+          rules: {
+            applyToAll: doc.offer.rules.applyToAll,
+            eligibleProductIds: doc.offer.rules.eligibleProductIds.map(String),
+            eligibleCategoryIds: doc.offer.rules.eligibleCategoryIds.map(String),
+            excludedProductIds: doc.offer.rules.excludedProductIds.map(String),
+            excludedCategoryIds: doc.offer.rules.excludedCategoryIds.map(String),
+            freeProductIds: (doc.offer.rules.freeProductIds ?? []).map(String),
+          },
         }
       : null,
     cancelReason: doc.cancelReason,
@@ -286,31 +363,44 @@ export async function getOrderForUser(userId: string, orderNumber: string) {
 }
 
 export async function cancelOrderForUser(userId: string, orderNumber: string, reason?: string) {
-  const doc = await Order.findOne({ userId, orderNumber }).exec();
-  if (!doc) {
-    throw new AppError("Order not found", 404);
+  const cancellableFrom = (Object.keys(ORDER_STATUS_TRANSITIONS) as OrderStatus[]).filter((status) =>
+    ORDER_STATUS_TRANSITIONS[status].includes("CANCELLED")
+  );
+
+  // Claim the transition atomically. A read-check-save would let a
+  // double-click (or the cleanup sweep / a failed-payment webhook racing the
+  // customer) both pass the check and each restore the stock and release the
+  // coupon — crediting inventory twice. Only the request that wins this
+  // update goes on to undo the reservation.
+  const claimed = await Order.findOneAndUpdate(
+    { userId, orderNumber, status: { $in: cancellableFrom } },
+    {
+      $set: { status: "CANCELLED", cancelReason: reason },
+      $push: {
+        statusHistory: {
+          status: "CANCELLED",
+          at: new Date(),
+          note: reason ?? "Cancelled by customer",
+          actor: new mongoose.Types.ObjectId(userId),
+        },
+      },
+    },
+    { returnDocument: "after" }
+  ).exec();
+
+  if (!claimed) {
+    const existing = await Order.findOne({ userId, orderNumber }).select("status").lean();
+    if (!existing) throw new AppError("Order not found", 404);
+    throw new AppError(`An order that is ${humanizeStatus(existing.status)} can no longer be cancelled`, 409);
   }
 
-  if (!ORDER_STATUS_TRANSITIONS[doc.status].includes("CANCELLED")) {
-    throw new AppError(`An order that is ${humanizeStatus(doc.status)} can no longer be cancelled`, 409);
-  }
-
-  await restoreStockForOrder(doc);
+  await restoreStockForOrder(claimed);
   // Cancelling frees any coupon this order held (full reversal — the order
   // never completed). Refunds do NOT reach here and keep the redemption.
-  await releaseCouponForOrder(doc);
+  await releaseCouponForOrder(claimed);
+  await releaseOfferForOrder(claimed);
 
-  doc.status = "CANCELLED";
-  doc.cancelReason = reason;
-  doc.statusHistory.push({
-    status: "CANCELLED",
-    at: new Date(),
-    note: reason ?? "Cancelled by customer",
-    actor: new mongoose.Types.ObjectId(userId),
-  });
-  await doc.save();
-
-  return toOrderDto(doc);
+  return toOrderDto(claimed);
 }
 
 function humanizeStatus(status: OrderStatus): string {
@@ -406,13 +496,13 @@ export async function getOrderAdmin(orderId: string) {
     throw new AppError("Order not found", 404);
   }
   const doc = await Order.findById(orderId)
-    .populate("userId", "firstName lastName phone email")
+    .populate("userId", "firstName lastName phone email emailVerified")
     .exec();
   if (!doc) {
     throw new AppError("Order not found", 404);
   }
 
-  const customer = doc.userId as unknown as (PopulatedCustomer & { email?: string }) | null;
+  const customer = doc.userId as unknown as (PopulatedCustomer & { email?: string; emailVerified?: boolean }) | null;
   return {
     ...toOrderDto(doc),
     customer:
@@ -422,6 +512,7 @@ export async function getOrderAdmin(orderId: string) {
             name: customerLabel(doc.userId),
             phone: customer.phone ?? null,
             email: customer.email ?? null,
+            emailVerified: customer.emailVerified === true,
           }
         : null,
     // Admin UI renders this as the status dropdown's option list, so the
@@ -434,7 +525,8 @@ export async function updateOrderStatusAdmin(
   orderId: string,
   actorId: string | undefined,
   nextStatus: OrderStatus,
-  note?: string
+  note?: string,
+  sendEmail = false
 ) {
   if (!isValidObjectId(orderId)) {
     throw new AppError("Order not found", 404);
@@ -456,6 +548,7 @@ export async function updateOrderStatusAdmin(
   if (nextStatus === "CANCELLED") {
     await restoreStockForOrder(doc);
     await releaseCouponForOrder(doc);
+    await releaseOfferForOrder(doc);
     doc.cancelReason = note ?? "Cancelled by admin";
   }
 
@@ -468,9 +561,25 @@ export async function updateOrderStatusAdmin(
     actor: actorId ? new mongoose.Types.ObjectId(actorId) : undefined,
   });
   await doc.save();
-  notifyOrderStatusChange(doc, previousStatus);
+  // The customer is emailed only if the admin explicitly chose to (default: no).
+  const emailNotification = await notifyOrderStatusIfRequested(doc, previousStatus, sendEmail);
 
-  return toOrderDto(doc);
+  return { ...toOrderDto(doc), emailNotification };
+}
+
+// Admin retry after "saved, but the email failed": emails the customer for the
+// order's current status. Claims the send atomically, so it can't duplicate a
+// mail that did go out, and a second click while one is in flight is a no-op.
+export async function resendOrderStatusEmailAdmin(orderId: string) {
+  if (!isValidObjectId(orderId)) {
+    throw new AppError("Order not found", 404);
+  }
+  const doc = await Order.findById(orderId).exec();
+  if (!doc) {
+    throw new AppError("Order not found", 404);
+  }
+  const emailNotification = await resendOrderStatusEmail(doc);
+  return { ...toOrderDto(doc), emailNotification };
 }
 
 // ---- Dashboard aggregates ----

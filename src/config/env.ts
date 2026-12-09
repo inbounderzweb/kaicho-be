@@ -15,6 +15,15 @@ function requiredInt(name: string, fallback: number): number {
   return raw === undefined ? fallback : parseInt(raw, 10);
 }
 
+// Like requiredInt but allows decimals (e.g. 1.5 MB); a malformed value falls
+// back rather than becoming NaN, which would silently disable a size cap.
+function requiredNumber(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 export const env = {
   nodeEnv: required("NODE_ENV", "development"),
   port: requiredInt("PORT", 4000),
@@ -103,6 +112,10 @@ export const env = {
   // Generous — one visitor legitimately fires several (detect + a few search
   // keystrokes + serviceability) — but caps a script hammering the proxy.
   rateLimitLocationMax: requiredInt("RATE_LIMIT_LOCATION_MAX", 120),
+  rateLimitPopupEventMax: requiredInt("RATE_LIMIT_POPUP_EVENT_MAX", 120),
+  // Public campaign-visit capture, per IP. Generous because mobile carriers
+  // put many real visitors behind one IP, and an ad burst lands them together.
+  rateLimitCampaignVisitMax: requiredInt("RATE_LIMIT_CAMPAIGN_VISIT_MAX", 120),
 
   // --- Location / geocoding -------------------------------------------------
   // The storefront's "detect / choose your delivery area" feature calls
@@ -164,7 +177,7 @@ export const env = {
   cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME || undefined,
   cloudinaryApiKey: process.env.CLOUDINARY_API_KEY || undefined,
   cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET || undefined,
-  maxImageFileSizeMb: requiredInt("MAX_IMAGE_FILE_SIZE_MB", 10),
+  maxImageFileSizeMb: requiredNumber("MAX_IMAGE_FILE_SIZE_MB", 1.5),
   maxPdfFileSizeMb: requiredInt("MAX_PDF_FILE_SIZE_MB", 20),
   maxMediaFilesPerRequest: requiredInt("MAX_MEDIA_FILES_PER_REQUEST", 10),
   maxImageWidth: requiredInt("MAX_IMAGE_WIDTH", 8000),
@@ -215,11 +228,10 @@ export const env = {
   shiprocketEmail: required("SHIPROCKET_EMAIL", ""),
   shiprocketPassword: required("SHIPROCKET_PASSWORD", ""),
 
-  // New-order admin notifications (email leg). Empty by default so the app
-  // keeps booting without SMTP configured — notification.service.ts treats a
-  // missing host/user/pass as "email disabled" and only logs, same dev-safe
-  // pattern as the Razorpay/Shiprocket placeholders above. Any standard SMTP
-  // provider works (Gmail app password, SendGrid/Mailtrap/SES SMTP relay).
+  // Shared email delivery (auth, customer order updates and admin alerts).
+  // The app boots without SMTP; sendEmail reports missing configuration to
+  // callers, which log delivery failures without undoing saved orders.
+  // Any standard SMTP provider works (Gmail app password, SES SMTP relay).
   smtpHost: required("SMTP_HOST", ""),
   smtpPort: requiredInt("SMTP_PORT", 587),
   smtpUser: required("SMTP_USER", ""),

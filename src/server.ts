@@ -10,9 +10,12 @@ import { cancelStalePendingOrders } from "./modules/order/orderCleanup";
 import { publishDueScheduledBlogs } from "./modules/blog/blogScheduler";
 import { ensureUserAuthIndexes } from "./modules/auth/auth.indexes";
 import { ensureCouponIndexes } from "./modules/coupon/coupon.indexes";
+import { ensureOfferIndexes } from "./modules/offer/offer.indexes";
+import { ensurePopupIndexes } from "./modules/popup/popup.indexes";
 import { ensureInstagramPostIndexes } from "./modules/instagramPost/instagramPost.indexes";
 import { ensureYouTubeVideoIndexes } from "./modules/youtubeVideo/youtubeVideo.indexes";
 import { ensureInteractionIndexes } from "./modules/interaction/interaction.indexes";
+import { ensureCampaignIndexes } from "./modules/campaign/campaign.indexes";
 import { reconcilePurchaseEvents } from "./modules/interaction/interaction.tracking.service";
 import { registerInteractionShutdownFlush } from "./modules/interaction/interaction.buffer";
 import { backfillStructuredAddresses } from "./modules/address/address.migration";
@@ -65,9 +68,9 @@ async function startHttpServer() {
   // to the same underlying server instead of opening a second port. Note:
   // with WEB_CONCURRENCY > 1 each cluster worker gets its own in-memory
   // Socket.IO instance with no shared adapter, so an admin socket connected
-  // to worker A won't hear about an order created on worker B — fine at the
-  // current single-worker dev/prod setting, but would need a Redis adapter
-  // (socket.io-adapter) before scaling workers.
+  // to worker A won't hear an immediate event from worker B. The admin
+  // notification feed recovers these events through polling; a shared
+  // adapter would make cross-worker delivery immediate as well.
   // Flush buffered interaction events on SIGTERM/SIGINT before exiting.
   registerInteractionShutdownFlush();
   const httpServer = http.createServer(app);
@@ -90,14 +93,23 @@ async function bootstrap() {
     await ensureCouponIndexes().catch((err) => {
       console.error("[coupon] index setup failed:", err);
     });
+    await ensureOfferIndexes().catch((err) => {
+      console.error("[offer] index setup failed:", err);
+    });
     await ensureInstagramPostIndexes().catch((err) => {
       console.error("[instagram-post] index setup failed:", err);
     });
     await ensureYouTubeVideoIndexes().catch((err) => {
       console.error("[youtube-video] index setup failed:", err);
     });
+    await ensurePopupIndexes().catch((err) => {
+      console.error("[popup] index setup failed:", err);
+    });
     await ensureInteractionIndexes().catch((err) => {
       console.error("[interaction] index setup failed:", err);
+    });
+    await ensureCampaignIndexes().catch((err) => {
+      console.error("[campaign] index setup failed:", err);
     });
     await backfillStructuredAddresses().catch((err) => {
       console.error("[address] structured-field backfill failed:", err);
@@ -118,14 +130,23 @@ async function bootstrap() {
     await ensureCouponIndexes().catch((err) => {
       console.error("[coupon] index setup failed:", err);
     });
+    await ensureOfferIndexes().catch((err) => {
+      console.error("[offer] index setup failed:", err);
+    });
     await ensureInstagramPostIndexes().catch((err) => {
       console.error("[instagram-post] index setup failed:", err);
     });
     await ensureYouTubeVideoIndexes().catch((err) => {
       console.error("[youtube-video] index setup failed:", err);
     });
+    await ensurePopupIndexes().catch((err) => {
+      console.error("[popup] index setup failed:", err);
+    });
     await ensureInteractionIndexes().catch((err) => {
       console.error("[interaction] index setup failed:", err);
+    });
+    await ensureCampaignIndexes().catch((err) => {
+      console.error("[campaign] index setup failed:", err);
     });
     await backfillStructuredAddresses().catch((err) => {
       console.error("[address] structured-field backfill failed:", err);

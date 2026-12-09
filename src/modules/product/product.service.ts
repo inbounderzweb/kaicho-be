@@ -10,6 +10,8 @@ import {
   MediaDocument,
   MediaUsage,
   InventoryTracking,
+  MAX_PINNED_COMBOS,
+  getPinnedComboIds,
 } from "../../database/models";
 import { attachMediaToEntity, detachMedia } from "../media/media.service";
 import { getStorageProvider } from "../media/storage";
@@ -29,6 +31,7 @@ import {
 import { resolveRelatedCombo, toRelatedComboSettingsDto, type RelatedComboSettingsDto } from "./relatedCombo.service";
 import { getDefaultPackRecommendationStrategy } from "../settings/settings.service";
 import type { CreateProductInput, UpdateProductInput } from "./product.validation";
+import { sanitizeProductHtml, isBlankHtml } from "./product.sanitize";
 
 const storage = getStorageProvider();
 
@@ -263,9 +266,6 @@ async function assertReadyForActivation(doc: ProductDocument): Promise<void> {
   if (!doc.inventory || doc.inventory.stockQuantity == null || doc.inventory.stockQuantity < 0) {
     problems.push("valid inventory");
   }
-  if (!doc.seo?.title?.trim() || !doc.seo?.description?.trim() || !doc.seo?.keywords?.length) {
-    problems.push("complete SEO details (title, description, and at least one keyword)");
-  }
 
   const imageCount = await MediaUsage.countDocuments({ entityType: "PRODUCT", entityId: doc._id });
   if (imageCount === 0) problems.push("at least one product image");
@@ -295,6 +295,7 @@ type LeanProduct = Pick<
   | "seo"
   | "status"
   | "isFeatured"
+  | "mrpDisplay"
   | "sortOrder"
   | "createdBy"
   | "updatedBy"
@@ -326,6 +327,7 @@ function toListItem(
     inventory: doc.inventory,
     status: doc.status,
     isFeatured: doc.isFeatured,
+    mrpDisplay: doc.mrpDisplay ?? "DEFAULT",
     sortOrder: doc.sortOrder,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
@@ -382,12 +384,22 @@ async function toDetailItem(doc: ProductDocument) {
     },
     status: doc.status,
     isFeatured: doc.isFeatured,
+    mrpDisplay: doc.mrpDisplay ?? "DEFAULT",
     sortOrder: doc.sortOrder,
     createdBy: doc.createdBy ? doc.createdBy.toString() : null,
     updatedBy: doc.updatedBy ? doc.updatedBy.toString() : null,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };
+}
+
+// Description is rich-text HTML: sanitize on every write, and reject a body
+// that is only empty markup (the editor's "<p></p>") — the plain min(1) in
+// product.validation.ts can't see that.
+function cleanDescription(raw: string): string {
+  const clean = sanitizeProductHtml(raw);
+  if (isBlankHtml(clean)) throw new AppError("Description is required", 400);
+  return clean;
 }
 
 // ---- Create ----
@@ -407,7 +419,7 @@ export async function createProduct(input: CreateProductInput, actorId?: string)
     weightPerPackGrams: input.weightPerPackGrams,
     numberOfPacks: input.numberOfPacks,
     shortDescription: input.shortDescription,
-    description: input.description,
+    description: cleanDescription(input.description),
     categoryId: input.categoryId,
     brandId: input.brandId,
     pricing: input.pricing,
@@ -417,16 +429,17 @@ export async function createProduct(input: CreateProductInput, actorId?: string)
       trackInventory: input.inventory.trackInventory ?? true,
     },
     seo: {
-      title: input.seo.title,
-      description: input.seo.description,
-      keywords: input.seo.keywords,
-      canonicalUrl: input.seo.canonicalUrl,
-      ogTitle: input.seo.ogTitle,
-      ogDescription: input.seo.ogDescription,
-      ogImageMediaId: input.seo.ogImageMediaId ? new mongoose.Types.ObjectId(input.seo.ogImageMediaId) : undefined,
+      title: input.seo?.title ?? "",
+      description: input.seo?.description ?? "",
+      keywords: input.seo?.keywords ?? [],
+      canonicalUrl: input.seo?.canonicalUrl,
+      ogTitle: input.seo?.ogTitle,
+      ogDescription: input.seo?.ogDescription,
+      ogImageMediaId: input.seo?.ogImageMediaId ? new mongoose.Types.ObjectId(input.seo.ogImageMediaId) : undefined,
     },
     status: input.status ?? "DRAFT",
     isFeatured: input.isFeatured ?? false,
+    mrpDisplay: input.mrpDisplay ?? "DEFAULT",
     sortOrder: input.sortOrder ?? 0,
     createdBy: actorId,
     updatedBy: actorId,
@@ -474,8 +487,9 @@ export async function updateProductById(id: string, patch: UpdateProductInput, a
   if (patch.weightPerPackGrams !== undefined) doc.weightPerPackGrams = patch.weightPerPackGrams;
   if (patch.numberOfPacks !== undefined) doc.numberOfPacks = patch.numberOfPacks;
   if (patch.shortDescription !== undefined) doc.shortDescription = patch.shortDescription;
-  if (patch.description !== undefined) doc.description = patch.description;
+  if (patch.description !== undefined) doc.description = cleanDescription(patch.description);
   if (patch.isFeatured !== undefined) doc.isFeatured = patch.isFeatured;
+  if (patch.mrpDisplay !== undefined) doc.mrpDisplay = patch.mrpDisplay;
   if (patch.sortOrder !== undefined) doc.sortOrder = patch.sortOrder;
 
   if (patch.slug !== undefined) {
@@ -597,17 +611,32 @@ export async function getRelatedComboSettings(id: string): Promise<RelatedComboS
 
 export async function updateRelatedComboSettings(
   id: string,
-  patch: { mode?: "AUTO" | "MANUAL" | "NONE"; comboProductId?: string | null }
+  patch: { mode?: "AUTO" | "MANUAL" | "NONE"; comboProductId?: string | null; comboProductIds?: string[] }
 ): Promise<RelatedComboSettingsDto> {
   const doc = await getProductForInventoryTracking(id);
 
-  if (patch.comboProductId) {
-    if (patch.comboProductId === id) {
+  // `comboProductIds` is the multi-pin field; `comboProductId` (single / null to clear) stays for older callers.
+  const requested = patch.comboProductIds
+    ?? (patch.comboProductId !== undefined ? (patch.comboProductId ? [patch.comboProductId] : []) : undefined);
+  const requestedIds = requested ? [...new Set(requested)] : undefined;
+  if (requestedIds && requestedIds.length > MAX_PINNED_COMBOS) {
+    throw new AppError(`You can pin up to ${MAX_PINNED_COMBOS} bundles`, 400);
+  }
+
+  const nextMode = patch.mode ?? doc.relatedCombo?.mode ?? "AUTO";
+  const nextIds = requestedIds ?? getPinnedComboIds(doc.relatedCombo);
+  if (nextMode === "MANUAL" && !nextIds.length) {
+    throw new AppError("Select at least one bundle to pin, or choose Auto instead", 400);
+  }
+
+  for (const comboId of requestedIds ?? []) {
+    if (comboId === id) {
       throw new AppError("A product can't be its own related combo", 400);
     }
-    const target = await Product.exists({ _id: patch.comboProductId, "inventoryTracking.enabled": true, "inventoryTracking.components.productId": id });
+    const target = await Product.findOne({ _id: comboId, "inventoryTracking.enabled": true, "inventoryTracking.components.productId": id }).select("name").lean();
     if (!target) {
-      throw new AppError("Selected combo must include this product in its inventory components", 400);
+      const name = (await Product.findById(comboId).select("name").lean())?.name;
+      throw new AppError(`${name ? `"${name}"` : "Selected combo"} must include this product in its inventory components`, 400);
     }
   }
 
@@ -615,10 +644,9 @@ export async function updateRelatedComboSettings(
     doc.relatedCombo = { mode: "AUTO" } as unknown as ProductDocument["relatedCombo"];
   }
   if (patch.mode !== undefined) doc.relatedCombo!.mode = patch.mode;
-  if (patch.comboProductId !== undefined) {
-    doc.relatedCombo!.comboProductId = patch.comboProductId
-      ? new mongoose.Types.ObjectId(patch.comboProductId)
-      : undefined;
+  if (requestedIds !== undefined) {
+    doc.relatedCombo!.comboProductIds = requestedIds.map((comboId) => new mongoose.Types.ObjectId(comboId));
+    doc.relatedCombo!.comboProductId = requestedIds[0] ? new mongoose.Types.ObjectId(requestedIds[0]) : undefined;
   }
   await doc.save();
   return getRelatedComboSettings(id);
@@ -677,6 +705,7 @@ export async function duplicateProductById(id: string, actorId?: string) {
     },
     status: "DRAFT",
     isFeatured: false,
+    mrpDisplay: original.mrpDisplay ?? "DEFAULT",
     sortOrder: original.sortOrder,
     createdBy: actorId,
     updatedBy: actorId,
@@ -912,6 +941,7 @@ interface PublicListDoc {
   inventory: { stockQuantity: number; lowStockThreshold: number; trackInventory: boolean };
   inventoryTracking?: InventoryTracking;
   isFeatured: boolean;
+  mrpDisplay?: "DEFAULT" | "SHOW" | "HIDE";
   createdAt: Date;
 }
 
@@ -996,6 +1026,7 @@ async function hydratePublicListItems(docs: PublicListDoc[]) {
         mrp: d.pricing.mrp,
         sellingPrice: d.pricing.sellingPrice,
         discountPercentage,
+        mrpDisplay: d.mrpDisplay ?? "DEFAULT",
       },
       // trackInventory is a policy flag, not a sensitive quantity — exposed
       // so the frontend's quantity-selector cap only applies to products
@@ -1099,7 +1130,7 @@ export async function getPublicProductList(params: PublicProductListParams) {
 
   const [docs, total] = await Promise.all([
     Product.find(filter)
-      .select("name slug weightPerPackGrams numberOfPacks shortDescription categoryId brandId pricing inventory inventoryTracking isFeatured createdAt")
+      .select("name slug weightPerPackGrams numberOfPacks shortDescription categoryId brandId pricing inventory inventoryTracking isFeatured mrpDisplay createdAt")
       .sort(sortSpec)
       .skip((page - 1) * pageSize)
       .limit(pageSize)
@@ -1238,6 +1269,7 @@ export async function getPublicProductBySlug(slug: string) {
       mrp: doc.pricing.mrp,
       sellingPrice: doc.pricing.sellingPrice,
       discountPercentage,
+      mrpDisplay: doc.mrpDisplay ?? "DEFAULT",
     },
     inventory: { inStock, stockQuantity: effectiveStockQuantity, lowStock, trackInventory: effectiveTrackInventory },
     packOptions,
@@ -1263,7 +1295,7 @@ export async function getRelatedProducts(slug: string, limit = 8) {
   if (!source) return [];
 
   const base = { status: { $in: PUBLIC_STATUSES }, _id: { $ne: source._id } };
-  const projection = "name slug weightPerPackGrams numberOfPacks shortDescription categoryId brandId pricing inventory inventoryTracking isFeatured createdAt";
+  const projection = "name slug weightPerPackGrams numberOfPacks shortDescription categoryId brandId pricing inventory inventoryTracking isFeatured mrpDisplay createdAt";
 
   const sameCategory = await Product.find({ ...base, categoryId: source.categoryId })
     .select(projection)
@@ -1304,7 +1336,7 @@ export async function getProductSummariesByIds(productIds: string[]) {
   if (!validIds.length) return [];
 
   const docs = await Product.find({ _id: { $in: validIds }, status: { $in: PUBLIC_STATUSES } })
-    .select("name slug weightPerPackGrams numberOfPacks shortDescription categoryId brandId pricing inventory inventoryTracking isFeatured createdAt")
+    .select("name slug weightPerPackGrams numberOfPacks shortDescription categoryId brandId pricing inventory inventoryTracking isFeatured mrpDisplay createdAt")
     .lean();
 
   return hydratePublicListItems(docs as unknown as PublicListDoc[]);
