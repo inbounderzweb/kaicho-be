@@ -1,7 +1,12 @@
 import { Router } from "express";
 import { requireAuth, requireRole, validateBody } from "../../common/middleware";
-import { updateStoreSettingsSchema } from "./settings.validation";
-import { getStoreSettingsHandler, updateStoreSettingsHandler } from "./settings.controller";
+import { updateStoreSettingsSchema, updateOrderNotificationEmailsSchema } from "./settings.validation";
+import {
+  getStoreSettingsHandler,
+  updateStoreSettingsHandler,
+  getOrderNotificationEmailsHandler,
+  updateOrderNotificationEmailsHandler,
+} from "./settings.controller";
 
 // Admin CRUD for the single store-settings document. Mounted at
 // /admin/settings (see routes/index.ts), ahead of the generic "/admin"
@@ -13,5 +18,9 @@ router.use(requireAuth, requireRole("admin"));
 
 router.get("/", getStoreSettingsHandler);
 router.patch("/", validateBody(updateStoreSettingsSchema), updateStoreSettingsHandler);
+// Own route, not part of the shared settings DTO: that DTO is also served by
+// the public storefront endpoint, and these addresses must never be.
+router.get("/notification-emails", getOrderNotificationEmailsHandler);
+router.put("/notification-emails", validateBody(updateOrderNotificationEmailsSchema), updateOrderNotificationEmailsHandler);
 
 export default router;

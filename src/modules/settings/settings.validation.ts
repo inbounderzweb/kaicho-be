@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PACK_RECOMMENDATION_STRATEGIES, INDIAN_STATES } from "../../database/models";
+import { PACK_RECOMMENDATION_STRATEGIES, INDIAN_STATES, MAX_ORDER_NOTIFICATION_CC_EMAILS } from "../../database/models";
 
 // Rupee amount: non-negative and capped at a sane ceiling so a fat-fingered
 // "4999999" can't silently switch free shipping off forever. Whole-rupee is
@@ -37,3 +37,25 @@ export const updateStoreSettingsSchema = z
   });
 
 export type UpdateStoreSettingsInput = z.infer<typeof updateStoreSettingsSchema>;
+
+// The full CC list, replaced as a whole (the admin form saves add/edit/remove
+// together). Addresses are trimmed and lowercased first, so case can never
+// make two entries look distinct.
+export const updateOrderNotificationEmailsSchema = z.object({
+  ccEmails: z
+    .array(z.string().trim().toLowerCase().max(254, "Email address is too long"))
+    .max(MAX_ORDER_NOTIFICATION_CC_EMAILS, `Add at most ${MAX_ORDER_NOTIFICATION_CC_EMAILS} CC email addresses`)
+    .superRefine((emails, ctx) => {
+      const seen = new Set<string>();
+      for (const email of emails) {
+        if (!z.email().safeParse(email).success) {
+          ctx.addIssue({ code: "custom", message: `"${email}" is not a valid email address` });
+        } else if (seen.has(email)) {
+          ctx.addIssue({ code: "custom", message: `${email} is listed more than once` });
+        }
+        seen.add(email);
+      }
+    }),
+});
+
+export type UpdateOrderNotificationEmailsInput = z.infer<typeof updateOrderNotificationEmailsSchema>;

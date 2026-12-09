@@ -15,6 +15,7 @@ import { ensurePopupIndexes } from "./modules/popup/popup.indexes";
 import { ensureInstagramPostIndexes } from "./modules/instagramPost/instagramPost.indexes";
 import { ensureYouTubeVideoIndexes } from "./modules/youtubeVideo/youtubeVideo.indexes";
 import { ensureInteractionIndexes } from "./modules/interaction/interaction.indexes";
+import { ensureCampaignIndexes } from "./modules/campaign/campaign.indexes";
 import { reconcilePurchaseEvents } from "./modules/interaction/interaction.tracking.service";
 import { registerInteractionShutdownFlush } from "./modules/interaction/interaction.buffer";
 import { backfillStructuredAddresses } from "./modules/address/address.migration";
@@ -107,6 +108,9 @@ async function bootstrap() {
     await ensureInteractionIndexes().catch((err) => {
       console.error("[interaction] index setup failed:", err);
     });
+    await ensureCampaignIndexes().catch((err) => {
+      console.error("[campaign] index setup failed:", err);
+    });
     await backfillStructuredAddresses().catch((err) => {
       console.error("[address] structured-field backfill failed:", err);
     });
@@ -140,6 +144,9 @@ async function bootstrap() {
     });
     await ensureInteractionIndexes().catch((err) => {
       console.error("[interaction] index setup failed:", err);
+    });
+    await ensureCampaignIndexes().catch((err) => {
+      console.error("[campaign] index setup failed:", err);
     });
     await backfillStructuredAddresses().catch((err) => {
       console.error("[address] structured-field backfill failed:", err);

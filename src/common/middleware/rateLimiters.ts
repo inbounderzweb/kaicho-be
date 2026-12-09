@@ -295,3 +295,16 @@ export const popupEventLimiter = rateLimit({
     message: "Too many requests from this device. Please try again later.",
   },
 });
+
+// Public UTM campaign-visit capture (POST /api/campaign/visits). Per-IP; one
+// landing is one request, so the cap only bites on a script inflating counts.
+export const campaignVisitLimiter = rateLimit({
+  windowMs,
+  max: env.rateLimitCampaignVisitMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many requests from this device. Please try again later.",
+  },
+});

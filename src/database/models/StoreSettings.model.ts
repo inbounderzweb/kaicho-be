@@ -67,6 +67,10 @@ export interface StoreSettingsDocument extends Document {
   // Price display: when false the storefront hides the struck-through MRP and
   // the discount-percentage labels and shows only the selling price.
   showMrp: boolean;
+  // Extra inboxes that get their own copy of the admin new-order email,
+  // alongside ADMIN_NOTIFICATION_EMAIL. Admin-only: deliberately absent from
+  // toStoreSettingsDto, which the public storefront settings endpoint serves.
+  orderNotificationCcEmails: string[];
   updatedBy?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -75,6 +79,8 @@ export interface StoreSettingsDocument extends Document {
 // The values a freshly-created settings doc starts from — the same numbers
 // the app shipped with before this became configurable. Also used as the
 // fallback wherever the doc can't be read.
+export const MAX_ORDER_NOTIFICATION_CC_EMAILS = 10;
+
 export const STORE_SETTINGS_DEFAULTS = {
   freeShippingThreshold: 499,
   flatShippingFee: 49,
@@ -107,6 +113,14 @@ const StoreSettingsSchema = new Schema<StoreSettingsDocument>(
     showMrp: { type: Boolean, default: true },
     restrictDeliveryToStates: { type: Boolean, default: false },
     serviceableStates: { type: [{ type: String, enum: INDIAN_STATES }], default: [] },
+    orderNotificationCcEmails: {
+      type: [{ type: String, trim: true, lowercase: true, maxlength: 254 }],
+      default: [],
+      validate: {
+        validator: (emails: string[]) => emails.length <= MAX_ORDER_NOTIFICATION_CC_EMAILS,
+        message: `At most ${MAX_ORDER_NOTIFICATION_CC_EMAILS} CC email addresses are allowed`,
+      },
+    },
     updatedBy: { type: Schema.Types.ObjectId, ref: "User" },
   },
   { timestamps: true }

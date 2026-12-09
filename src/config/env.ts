@@ -113,6 +113,9 @@ export const env = {
   // keystrokes + serviceability) — but caps a script hammering the proxy.
   rateLimitLocationMax: requiredInt("RATE_LIMIT_LOCATION_MAX", 120),
   rateLimitPopupEventMax: requiredInt("RATE_LIMIT_POPUP_EVENT_MAX", 120),
+  // Public campaign-visit capture, per IP. Generous because mobile carriers
+  // put many real visitors behind one IP, and an ad burst lands them together.
+  rateLimitCampaignVisitMax: requiredInt("RATE_LIMIT_CAMPAIGN_VISIT_MAX", 120),
 
   // --- Location / geocoding -------------------------------------------------
   // The storefront's "detect / choose your delivery area" feature calls

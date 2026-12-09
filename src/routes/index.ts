@@ -43,6 +43,8 @@ import adminSettingsRoutes from "../modules/settings/settings.routes";
 import settingsPublicRoutes from "../modules/settings/settingsPublic.routes";
 import whatsappRoutes from "../modules/whatsapp/whatsapp.routes";
 import locationRoutes from "../modules/location/location.routes";
+import adminCampaignRoutes from "../modules/campaign/campaign.routes";
+import campaignPublicRoutes from "../modules/campaign/campaignPublic.routes";
 import { publicCache } from "../common/middleware";
 
 const router = Router();
@@ -85,6 +87,7 @@ router.use("/admin/instagram-posts", adminInstagramPostRoutes);
 router.use("/admin/youtube-videos", adminYouTubeVideoRoutes);
 router.use("/admin/popups", adminPopupRoutes);
 router.use("/admin/seo", adminSeoRoutes);
+router.use("/admin/campaign-leads", adminCampaignRoutes);
 router.use("/admin", adminDashboardRoutes);
 
 // Public, unauthenticated customer-facing catalog routes — separate DTOs
@@ -120,6 +123,9 @@ router.use("/popups", popupPublicRoutes);
 // its own per-route cache headers (search is cacheable, reverse/ip are not),
 // so no publicCache wrapper here.
 router.use("/location", locationRoutes);
+// UTM campaign attribution: anonymous visit capture plus the logged-in claim
+// that links a browser's visits to an account (see campaignPublic.routes.ts).
+router.use("/campaign", campaignPublicRoutes);
 // Requires requireAuth per-route (see wishlist.routes.ts) — a logged-in
 // user's own wishlist, not part of the unauthenticated catalog surface
 // above, but still a "/api/*" (not "/api/admin/*") customer-facing route.
